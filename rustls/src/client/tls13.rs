@@ -251,6 +251,27 @@ pub(super) fn handle_server_hello(
 pub(super) struct KeyShares(Vec<KeyShare>);
 
 impl KeyShares {
+    /// REALITY binds authentication to one exchange and can offer its classical
+    /// component without starting an independent exchange.
+    pub(super) fn reality(
+        config: &ClientConfig,
+        hooks: &mut dyn crate::reality::ClientHooks,
+    ) -> Result<Self, Error> {
+        let group = config.provider.kx_groups[0];
+        let kx = hooks.start_key_exchange(group)?;
+        if kx.group() != group.name() {
+            return Err(crate::reality::incompatible());
+        }
+        let component = kx
+            .hybrid_component()
+            .and_then(|(name, _)| config.find_kx_group(name, ProtocolVersion::TLSv1_3));
+        Ok(Self(vec![KeyShare {
+            group,
+            kx,
+            component,
+        }]))
+    }
+
     /// Starts the key exchanges chosen by [`ClientConfig::kx_selector`].
     pub(super) fn initial(
         server_name: &ServerName<'_>,
