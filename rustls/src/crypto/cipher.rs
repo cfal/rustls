@@ -154,6 +154,22 @@ pub trait MessageEncrypter: Send + Sync {
         seq: u64,
     ) -> Result<OutboundOpaqueMessage, Error>;
 
+    /// Encrypt a TLS 1.3 record with trailing zero padding after its inner content type.
+    /// Providers that do not implement padding reject nonzero padding by default.
+    fn encrypt_with_padding(
+        &mut self,
+        msg: OutboundPlainMessage<'_>,
+        seq: u64,
+        padding: usize,
+    ) -> Result<OutboundOpaqueMessage, Error> {
+        if padding != 0 {
+            return Err(Error::General(
+                "provider does not support TLS record padding".into(),
+            ));
+        }
+        self.encrypt(msg, seq)
+    }
+
     /// Return the length of the ciphertext that results from encrypting plaintext of
     /// length `payload_len`
     fn encrypted_payload_len(&self, payload_len: usize) -> usize;
@@ -360,5 +376,51 @@ impl MessageDecrypter for InvalidMessageDecrypter {
         _seq: u64,
     ) -> Result<InboundPlainMessage<'a>, Error> {
         Err(Error::DecryptError)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_padding_is_a_local_provider_error() {
+        struct Encrypter {
+            called: bool,
+        }
+        impl MessageEncrypter for Encrypter {
+            fn encrypt(
+                &mut self,
+                message: OutboundPlainMessage<'_>,
+                seq: u64,
+            ) -> Result<OutboundOpaqueMessage, Error> {
+                self.called = true;
+                assert_eq!(message.typ, ContentType::ApplicationData);
+                assert_eq!(message.version, ProtocolVersion::TLSv1_2);
+                assert_eq!(message.payload.to_vec(), b"test");
+                assert_eq!(seq, 17);
+                Err(Error::EncryptError)
+            }
+
+            fn encrypted_payload_len(&self, len: usize) -> usize {
+                len
+            }
+        }
+        let message = || OutboundPlainMessage {
+            typ: ContentType::ApplicationData,
+            version: ProtocolVersion::TLSv1_2,
+            payload: (&b"test"[..]).into(),
+        };
+        let mut encrypter = Encrypter { called: false };
+        assert!(matches!(
+            encrypter.encrypt_with_padding(message(), 17, 1),
+            Err(Error::General(_))
+        ));
+        assert!(!encrypter.called);
+        assert!(matches!(
+            encrypter.encrypt_with_padding(message(), 17, 0),
+            Err(Error::EncryptError)
+        ));
+        assert!(encrypter.called);
     }
 }
