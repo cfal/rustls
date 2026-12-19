@@ -16,6 +16,7 @@ use crate::check::inappropriate_handshake_message;
 use crate::client::client_conn::ClientConnectionData;
 use crate::client::common::ClientHelloDetails;
 use crate::client::ech::EchState;
+use crate::client::hello_shaper::ShapedHello;
 use crate::client::{ClientConfig, EchMode, EchStatus, tls13};
 use crate::common_state::{CommonState, HandshakeKind, State};
 use crate::conn::ConnectionRandoms;
@@ -76,6 +77,8 @@ pub(super) struct ClientHelloInput {
     pub(super) session_id: SessionId,
     pub(super) server_name: ServerName<'static>,
     pub(super) prev_ech_ext: Option<EncryptedClientHello>,
+    /// The first hello as sent, if a shaper produced it.
+    pub(super) shaped_hello: Option<Vec<u8>>,
 }
 
 impl ClientHelloInput {
@@ -85,7 +88,18 @@ impl ClientHelloInput {
         cx: &mut ClientContext<'_>,
         config: Arc<ClientConfig>,
     ) -> Result<Self, Error> {
-        let mut resuming = ClientSessionValue::retrieve(&server_name, &config, cx);
+        let shaped = config.client_hello_shaper.is_some() && !cx.common.is_quic();
+        if shaped && config.ech_mode.is_some() {
+            return Err(Error::General(
+                "a ClientHello shaper cannot be combined with ECH".into(),
+            ));
+        }
+
+        let mut resuming = match shaped {
+            // PSK binders cover the encoded hello.
+            true => None,
+            false => ClientSessionValue::retrieve(&server_name, &config, cx),
+        };
         let session_id = match &mut resuming {
             Some(_resuming) => {
                 debug!("Resuming session");
@@ -136,6 +150,7 @@ impl ClientHelloInput {
             session_id,
             server_name,
             prev_ech_ext: None,
+            shaped_hello: None,
             config,
         })
     }
@@ -197,9 +212,6 @@ fn emit_client_hello_for_retry(
     cx: &mut ClientContext<'_>,
     mut ech_state: Option<EchState>,
 ) -> NextStateOrError<'static> {
-    if cx.data.reality.is_some() && retryreq.is_some() {
-        return Err(crate::reality::incompatible());
-    }
     let config = &input.config;
     // Defense in depth: the ECH state should be None if ECH is disabled based on config
     // builder semantics.
@@ -461,6 +473,30 @@ fn emit_client_hello_for_retry(
         },
         payload: MessagePayload::handshake(chp),
     };
+
+    if let (Some(shaper), false) = (&config.client_hello_shaper, cx.common.is_quic()) {
+        let MessagePayload::Handshake { encoded, .. } = &mut ch.payload else {
+            unreachable!("ClientHello is always a handshake message");
+        };
+        let shaped = ShapedHello::new(
+            config,
+            shaper.as_ref(),
+            encoded.bytes(),
+            input.shaped_hello.as_deref(),
+        )?;
+        if shaped
+            .extensions
+            .contains(&ExtensionType::EncryptedClientHello)
+        {
+            cx.data.ech_status = EchStatus::Grease;
+        }
+        cx.data.shaped_extensions = shaped.extensions.clone();
+        input.hello.sent_extensions = shaped.extensions;
+        input.hello.offered_cipher_suites = shaped.cipher_suites;
+        input.hello.offered_cert_compression = shaped.cert_compression;
+        input.shaped_hello = Some(shaped.bytes.clone());
+        *encoded = Payload::new(shaped.bytes);
+    }
 
     if retryreq.is_some() {
         // send dummy CCS to fool middleboxes prior
@@ -982,6 +1018,12 @@ impl ExpectServerHelloOrHelloRetryRequest {
                     PeerMisbehaved::IllegalHelloRetryRequestWithInvalidEch,
                 )
             });
+        }
+
+        // REALITY authenticates one hello. Say so before looking up the group, which a
+        // shaped hello may offer without rustls implementing it.
+        if cx.data.reality.is_some() {
+            return Err(crate::reality::incompatible());
         }
 
         // HRR selects the ciphersuite.

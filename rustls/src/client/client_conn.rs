@@ -10,6 +10,7 @@ use super::hs::{self, ClientHelloInput};
 #[cfg(feature = "std")]
 use crate::WantsVerifier;
 use crate::builder::ConfigBuilder;
+use crate::client::hello_shaper::ClientHelloShaper;
 use crate::client::{EchMode, EchStatus};
 use crate::common_state::{CommonState, Protocol, Side};
 use crate::conn::{ConnectionCore, UnbufferedConnectionCommon};
@@ -18,7 +19,7 @@ use crate::enums::{CipherSuite, ProtocolVersion, SignatureScheme};
 use crate::error::Error;
 use crate::kernel::KernelConnection;
 use crate::log::trace;
-use crate::msgs::enums::NamedGroup;
+use crate::msgs::enums::{ExtensionType, NamedGroup};
 use crate::msgs::handshake::ClientExtensionsInput;
 use crate::msgs::persist;
 use crate::suites::{ExtractedSecrets, SupportedCipherSuite};
@@ -193,6 +194,12 @@ pub struct ClientConfig {
     ///
     /// The default is [`PostQuantumAndClassical`].
     pub kx_selector: &'static dyn KeyShareSelector,
+
+    /// Re-encodes each `ClientHello` before it is sent.
+    ///
+    /// The default is `None`, which sends rustls's own encoding. See
+    /// [`ClientHelloShaper`] for what a shaper may change and what it disables.
+    pub client_hello_shaper: Option<Arc<dyn ClientHelloShaper>>,
 
     /// The maximum size of plaintext input to be emitted in a single TLS record.
     /// A value of None is equivalent to the [TLS maximum] of 16 kB.
@@ -1257,6 +1264,8 @@ pub struct ClientConnectionData {
     pub(super) ech_status: EchStatus,
     pub(super) reality: Option<alloc::boxed::Box<dyn crate::reality::ClientHooks>>,
     pub(super) reality_client_hello: Vec<u8>,
+    /// Extensions offered by a [`ClientHelloShaper`], which rustls may not implement.
+    pub(super) shaped_extensions: Vec<ExtensionType>,
 }
 
 impl ClientConnectionData {
@@ -1266,6 +1275,7 @@ impl ClientConnectionData {
             ech_status: EchStatus::NotOffered,
             reality: None,
             reality_client_hello: Vec::new(),
+            shaped_extensions: Vec::new(),
         }
     }
 }

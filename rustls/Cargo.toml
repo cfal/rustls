@@ -79,6 +79,11 @@ name = "api"
 path = "tests/runners/api.rs"
 
 [[test]]
+name = "client_hello_shaper"
+path = "tests/client_hello_shaper.rs"
+required-features = ["std", "aws_lc_rs"]
+
+[[test]]
 name = "reality"
 path = "tests/reality.rs"
 required-features = ["std", "aws_lc_rs"]
