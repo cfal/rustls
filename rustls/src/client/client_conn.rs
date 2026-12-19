@@ -10,6 +10,7 @@ use super::hs::{self, ClientHelloInput};
 #[cfg(feature = "std")]
 use crate::WantsVerifier;
 use crate::builder::ConfigBuilder;
+use crate::client::hello_shaper::ClientHelloShaper;
 use crate::client::{EchMode, EchStatus};
 use crate::common_state::{CommonState, Protocol, Side};
 use crate::conn::{ConnectionCore, UnbufferedConnectionCommon};
@@ -193,6 +194,12 @@ pub struct ClientConfig {
     ///
     /// The default is [`PostQuantumAndClassical`].
     pub kx_selector: &'static dyn KeyShareSelector,
+
+    /// Re-encodes each `ClientHello` before it is sent.
+    ///
+    /// The default is `None`, which sends rustls's own encoding. See
+    /// [`ClientHelloShaper`] for what a shaper may change and what it disables.
+    pub client_hello_shaper: Option<Arc<dyn ClientHelloShaper>>,
 
     /// The maximum size of plaintext input to be emitted in a single TLS record.
     /// A value of None is equivalent to the [TLS maximum] of 16 kB.

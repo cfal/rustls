@@ -7,8 +7,9 @@ commit, not the moving `rel-0.23` head or breaking `main` development line.
 Shoes pins the full patched commit ID. Published release branches and tags stay
 reachable; upgrades never rebase or force-push a published branch.
 
-Keep two logical patches on each new release: connection-owned REALITY support
-with regression tests, and fork maintenance tooling. Squash corrective commits
+Keep three logical patches on each new release: connection-owned REALITY support
+with regression tests, the ClientHello shaper hook with its tests, and fork
+maintenance tooling. Squash corrective commits
 only while preparing an unpublished branch. Fixes to an already published
 release branch are ordinary fast-forward commits.
 
@@ -55,6 +56,12 @@ must be enabled; disable inherited upstream scheduled jobs unless wanted.
 
 ## Consumer Contract
 
+- `ClientConfig::client_hello_shaper` may reorder and add ClientHello content.
+  Rustls checks the result and fails before sending if state it holds changed:
+  random, session ID, names, ALPN, versions, key shares or TLS 1.3 suites. It
+  disables resumption, rejects ECH modes, and is ignored for QUIC. The shaper
+  must not offer extensions whose acceptance needs an unimplemented client
+  message, such as ALPS, to servers that may accept them.
 - `new_reality` does not supply authentication. The caller owns per-connection
   certificate policy and must verify HMAC/required ML-DSA and CertificateVerify.
 - The server must synthesize in memory, validate the complete staged record
