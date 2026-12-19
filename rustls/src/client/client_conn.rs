@@ -19,7 +19,7 @@ use crate::enums::{CipherSuite, ProtocolVersion, SignatureScheme};
 use crate::error::Error;
 use crate::kernel::KernelConnection;
 use crate::log::trace;
-use crate::msgs::enums::NamedGroup;
+use crate::msgs::enums::{ExtensionType, NamedGroup};
 use crate::msgs::handshake::ClientExtensionsInput;
 use crate::msgs::persist;
 use crate::suites::{ExtractedSecrets, SupportedCipherSuite};
@@ -1264,6 +1264,8 @@ pub struct ClientConnectionData {
     pub(super) ech_status: EchStatus,
     pub(super) reality: Option<alloc::boxed::Box<dyn crate::reality::ClientHooks>>,
     pub(super) reality_client_hello: Vec<u8>,
+    /// Extensions offered by a [`ClientHelloShaper`], which rustls may not implement.
+    pub(super) shaped_extensions: Vec<ExtensionType>,
 }
 
 impl ClientConnectionData {
@@ -1273,6 +1275,7 @@ impl ClientConnectionData {
             ech_status: EchStatus::NotOffered,
             reality: None,
             reality_client_hello: Vec::new(),
+            shaped_extensions: Vec::new(),
         }
     }
 }

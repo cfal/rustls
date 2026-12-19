@@ -1729,6 +1729,9 @@ extension_struct! {
     pub(crate) struct CertificateExtensions<'a> {
         ExtensionType::StatusRequest =>
             pub(crate) status: Option<CertificateStatus<'a>>,
+    } + {
+        /// Must be checked with [`CertificatePayloadTls13::check_unknown_extensions`].
+        pub(crate) unknown_extensions: BTreeSet<u16>,
     }
 }
 
@@ -1736,6 +1739,7 @@ impl CertificateExtensions<'_> {
     fn into_owned(self) -> CertificateExtensions<'static> {
         CertificateExtensions {
             status: self.status.map(|s| s.into_owned()),
+            unknown_extensions: self.unknown_extensions,
         }
     }
 }
@@ -1755,12 +1759,17 @@ impl<'a> Codec<'a> for CertificateExtensions<'a> {
         let len = usize::from(u16::read(r)?);
         let mut sub = r.sub(len)?;
 
+        let mut unknown_extensions = BTreeSet::new();
         while sub.any_left() {
-            out.read_one(&mut sub, |_unk| {
-                Err(InvalidMessage::UnknownCertificateExtension)
+            out.read_one(&mut sub, |typ| {
+                match unknown_extensions.insert(u16::from(typ)) {
+                    true => Ok(()),
+                    false => Err(InvalidMessage::UnknownCertificateExtension),
+                }
             })?;
         }
 
+        out.unknown_extensions = unknown_extensions;
         Ok(out)
     }
 }
@@ -1863,6 +1872,22 @@ impl<'a> CertificatePayloadTls13<'a> {
                 .into_iter()
                 .map(CertificateEntry::into_owned)
                 .collect(),
+        }
+    }
+
+    /// Rejects extensions rustls does not implement, other than those in `offered`.
+    pub(crate) fn check_unknown_extensions(
+        &self,
+        offered: &[ExtensionType],
+    ) -> Result<(), InvalidMessage> {
+        match self
+            .entries
+            .iter()
+            .flat_map(|entry| &entry.extensions.unknown_extensions)
+            .all(|typ| offered.contains(&ExtensionType::from(*typ)))
+        {
+            true => Ok(()),
+            false => Err(InvalidMessage::UnknownCertificateExtension),
         }
     }
 

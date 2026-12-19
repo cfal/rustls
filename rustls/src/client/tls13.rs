@@ -1132,15 +1132,20 @@ impl State<ClientConnectionData> for ExpectCompressedCertificate {
             ));
         }
 
-        let cert_payload =
-            match CertificatePayloadTls13::read(&mut Reader::init(&decompress_buffer)) {
-                Ok(cm) => cm,
-                Err(err) => {
-                    return Err(cx
-                        .common
-                        .send_fatal_alert(AlertDescription::BadCertificate, err));
-                }
-            };
+        let cert_payload = match CertificatePayloadTls13::read(&mut Reader::init(
+            &decompress_buffer,
+        ))
+        .and_then(|cm| {
+            cm.check_unknown_extensions(&cx.data.shaped_extensions)?;
+            Ok(cm)
+        }) {
+            Ok(cm) => cm,
+            Err(err) => {
+                return Err(cx
+                    .common
+                    .send_fatal_alert(AlertDescription::BadCertificate, err));
+            }
+        };
         trace!(
             "Server certificate decompressed using {:?} ({} bytes -> {})",
             compressed_cert.alg,
@@ -1217,6 +1222,13 @@ impl State<ClientConnectionData> for ExpectCertificate {
                 InvalidMessage::InvalidCertRequest,
             ));
         }
+
+        cert_chain
+            .check_unknown_extensions(&cx.data.shaped_extensions)
+            .map_err(|err| {
+                cx.common
+                    .send_fatal_alert(AlertDescription::DecodeError, err)
+            })?;
 
         let end_entity_ocsp = cert_chain.end_entity_ocsp().to_vec();
         let server_cert = ServerCertDetails::new(

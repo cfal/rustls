@@ -490,6 +490,7 @@ fn emit_client_hello_for_retry(
         {
             cx.data.ech_status = EchStatus::Grease;
         }
+        cx.data.shaped_extensions = shaped.extensions.clone();
         input.hello.sent_extensions = shaped.extensions;
         input.hello.offered_cipher_suites = shaped.cipher_suites;
         input.hello.offered_cert_compression = shaped.cert_compression;

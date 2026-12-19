@@ -1043,15 +1043,20 @@ impl State<ServerConnectionData> for ExpectCompressedCertificate {
             ));
         }
 
-        let cert_payload =
-            match CertificatePayloadTls13::read(&mut Reader::init(&decompress_buffer)) {
-                Ok(cm) => cm,
-                Err(err) => {
-                    return Err(cx
-                        .common
-                        .send_fatal_alert(AlertDescription::BadCertificate, err));
-                }
-            };
+        let cert_payload = match CertificatePayloadTls13::read(&mut Reader::init(
+            &decompress_buffer,
+        ))
+        .and_then(|cm| {
+            cm.check_unknown_extensions(&[])?;
+            Ok(cm)
+        }) {
+            Ok(cm) => cm,
+            Err(err) => {
+                return Err(cx
+                    .common
+                    .send_fatal_alert(AlertDescription::BadCertificate, err));
+            }
+        };
         trace!(
             "Client certificate decompressed using {:?} ({} bytes -> {})",
             compressed_cert.alg,
@@ -1112,6 +1117,13 @@ impl State<ServerConnectionData> for ExpectCertificate {
             HandshakeType::Certificate,
             HandshakePayload::CertificateTls13
         )?;
+
+        certp
+            .check_unknown_extensions(&[])
+            .map_err(|err| {
+                cx.common
+                    .send_fatal_alert(AlertDescription::DecodeError, err)
+            })?;
 
         // RFC 8446: the certificate_request_context in the client's Certificate
         // must match the one in our CertificateRequest, which we always send

@@ -16,9 +16,16 @@ use crate::{Error, InvalidMessage};
 /// rustls relies on later must be kept: the result is checked, and the
 /// connection fails before anything is sent if they are not.
 ///
-/// Extensions are the implementation's responsibility: do not offer one whose
-/// acceptance needs a client message rustls does not send (such as ALPS), unless
-/// servers are known to ignore it.
+/// A server may use anything it is offered. These are the implementation's
+/// responsibility, and fail the handshake if a server selects them:
+///
+/// - extensions whose acceptance needs a client message rustls does not send, such
+///   as ALPS, or changes a message rustls reads, such as delegated credentials;
+/// - supported groups, signature schemes and TLS 1.2 cipher suites that the
+///   [`CryptoProvider`](crate::crypto::CryptoProvider) or verifier does not support.
+///
+/// Extensions a server answers in its TLS 1.3 certificate message, such as signed
+/// certificate timestamps, are ignored if rustls does not implement them.
 ///
 /// Resumption is disabled while a shaper is configured, because PSK binders cover
 /// the encoded hello. A shaper cannot be combined with
@@ -161,6 +168,21 @@ impl<'a> Hello<'a> {
             return Err(changed("TLS 1.3 cipher suites"));
         }
 
+        if !self.cipher_suites.iter().any(|suite| {
+            config
+                .provider
+                .cipher_suites
+                .iter()
+                .any(|s| u16::from(s.suite()) == *suite)
+        }) {
+            return Err(changed("cipher suites: none is implemented"));
+        }
+        for typ in REQUIRED {
+            if self.extension(typ).is_none() && before.extension(typ).is_some() {
+                return Err(changed("extensions: a required one is missing"));
+            }
+        }
+
         let versions = self.versions()?;
         if before
             .versions()?
@@ -252,6 +274,12 @@ const UNCHANGED: [ExtensionType; 10] = [
     ExtensionType::TransportParameters,
     ExtensionType::TransportParametersDraft,
     ExtensionType::TicketRequest,
+];
+
+/// Extensions that may be changed but not removed.
+const REQUIRED: [ExtensionType; 2] = [
+    ExtensionType::ExtendedMasterSecret,
+    ExtensionType::SignatureAlgorithms,
 ];
 
 const HEADER_LEN: usize = 4;

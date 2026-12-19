@@ -232,6 +232,8 @@ fn incompatible_changes_fail_before_anything_is_sent() {
     let provider = aws_lc_rs::default_provider();
     let mut config = make_client_config_with_versions(KeyType::Rsa2048, TLS13, &provider);
     config.alpn_protocols = vec![b"h2".to_vec()];
+    // The `brotli` and `zlib` features offer compression by default.
+    config.cert_decompressors = vec![];
     let cases: &[(&str, Change)] = &[
         ("version, random", |h| h.prefix[2] ^= 1),
         ("version, random", |h| h.prefix[40] ^= 1),
@@ -245,7 +247,14 @@ fn incompatible_changes_fail_before_anything_is_sent() {
         ("owned by rustls", |h| {
             h.extensions.push((44, vec![0, 1, 1]))
         }),
-        ("cipher suites", |h| h.suites.push(0x1304)),
+        ("TLS 1.3 cipher suites", |h| h.suites.push(0x1304)),
+        ("none is implemented", |h| h.suites = vec![GREASE, 0x002f]),
+        ("required one is missing", |h| {
+            h.extensions.retain(|e| e.0 != 23)
+        }),
+        ("required one is missing", |h| {
+            h.extensions.retain(|e| e.0 != 13)
+        }),
         ("supported versions", |h| *h.extension(43) = vec![2, 3, 3]),
         ("supported versions", |h| h.extensions.retain(|e| e.0 != 43)),
         ("key shares", |h| *h.extension(51).last_mut().unwrap() ^= 1),
@@ -417,6 +426,82 @@ fn certificate_compression_follows_the_shaped_hello() {
         let mut server = ServerConnection::new(Arc::new(server_config)).unwrap();
         do_handshake(&mut client, &mut server);
         assert_eq!(*identity.0.lock().unwrap(), expected);
+    }
+}
+
+/// Turns the OCSP response in a server's certificate message into an SCT list, which
+/// rustls servers cannot send.
+#[derive(Debug)]
+struct SctCompression;
+
+impl CertCompressor for SctCompression {
+    fn compress(&self, input: Vec<u8>, _: CompressionLevel) -> Result<Vec<u8>, CompressionFailed> {
+        Ok(input)
+    }
+    fn algorithm(&self) -> CertificateCompressionAlgorithm {
+        CertificateCompressionAlgorithm::Unknown(0xfeed)
+    }
+}
+
+impl CertDecompressor for SctCompression {
+    fn decompress(&self, input: &[u8], output: &mut [u8]) -> Result<(), DecompressionFailed> {
+        output.copy_from_slice(input);
+        // Context, list length, then the first certificate and its extensions.
+        let cert_len = usize::from(u16::from_be_bytes([input[5], input[6]]));
+        let typ = &mut output[7 + cert_len + 2..][..2];
+        assert_eq!(typ, [0, 5]);
+        typ.copy_from_slice(&[0, 18]);
+        Ok(())
+    }
+    fn algorithm(&self) -> CertificateCompressionAlgorithm {
+        CertificateCompressionAlgorithm::Unknown(0xfeed)
+    }
+}
+
+#[test]
+fn certificate_extensions_are_accepted_only_if_the_shaper_offered_them() {
+    let provider = aws_lc_rs::default_provider();
+    let mut config = make_client_config_with_versions(KeyType::Rsa2048, TLS13, &provider);
+    config.cert_decompressors = vec![&SctCompression];
+    let mut server_config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(TLS13)
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert_with_ocsp(
+            KeyType::Rsa2048.get_chain(),
+            KeyType::Rsa2048.get_key(),
+            vec![1, 2, 3],
+        )
+        .unwrap();
+    server_config.cert_compressors = vec![&SctCompression];
+    let server_config = Arc::new(server_config);
+    for (config, accepted) in [
+        (Arc::new(config.clone()), false),
+        (shaped_config(&config, &Shaper::new(|_| ())), false),
+        (
+            shaped_config(
+                &config,
+                &Shaper::new(|hello| hello.extensions.push((18, vec![]))),
+            ),
+            true,
+        ),
+    ] {
+        let mut client = ClientConnection::new(config, localhost()).unwrap();
+        let mut server = ServerConnection::new(server_config.clone()).unwrap();
+        rustls_test::transfer(&mut client, &mut server);
+        server.process_new_packets().unwrap();
+        rustls_test::transfer(&mut server, &mut client);
+        let result = client.process_new_packets();
+        match accepted {
+            true => {
+                result.unwrap();
+                assert!(!client.is_handshaking());
+            }
+            false => assert_eq!(
+                result.unwrap_err(),
+                rustls::InvalidMessage::UnknownCertificateExtension.into()
+            ),
+        }
     }
 }
 
